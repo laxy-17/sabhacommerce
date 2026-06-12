@@ -1,7 +1,8 @@
 """
 MCP (Model Context Protocol) Tooling
-Provides wrappers for http.getJSON, web.search, db.query
-Exposes these as tools available to the AI orchestrator
+Provides wrappers for http.getJSON, web.search, db.query, and the Robinhood
+trading connector (agent.robinhood.com/mcp/trading).
+Exposes these as tools available to the AI orchestrator.
 """
 
 import requests
@@ -15,9 +16,18 @@ logger = logging.getLogger(__name__)
 
 class MCPTools:
     """MCP Tools wrapper class"""
-    
+
     def __init__(self, db_path: Optional[str] = None):
         self.db_path = db_path or os.path.join(os.path.dirname(__file__), 'database', 'app.db')
+        # Lazy import to avoid circular dependencies at module load time
+        self._robinhood: Any = None
+
+    @property
+    def robinhood(self):
+        if self._robinhood is None:
+            from src.connectors.robinhood_connector import robinhood_connector
+            self._robinhood = robinhood_connector
+        return self._robinhood
     
     def http_get_json(self, url: str, headers: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
         """
@@ -106,14 +116,31 @@ class MCPTools:
             logger.error(f"Database query failed: {str(e)}")
             return [{"error": f"Database query failed: {str(e)}"}]
     
+    def robinhood_call_tool(self, tool_name: str, arguments: Optional[Dict[str, Any]] = None) -> Any:
+        """
+        Call any tool on the Robinhood MCP server (agent.robinhood.com/mcp/trading).
+
+        Args:
+            tool_name: Tool identifier, e.g. "trading/getPortfolio"
+            arguments: Optional key-value arguments for the tool
+
+        Returns:
+            Tool result from the Robinhood MCP server
+        """
+        try:
+            return self.robinhood.call_tool(tool_name, arguments)
+        except Exception as e:
+            logger.error("Robinhood MCP tool call failed (%s): %s", tool_name, e)
+            return {"error": str(e)}
+
     def get_available_tools(self) -> List[Dict[str, Any]]:
         """
-        Returns a list of available MCP tools for the AI orchestrator
-        
+        Returns a list of available MCP tools for the AI orchestrator.
+
         Returns:
             List of tool definitions
         """
-        return [
+        base_tools = [
             {
                 "name": "http_get_json",
                 "description": "Make HTTP GET requests and return JSON data",
@@ -137,8 +164,17 @@ class MCPTools:
                     "query": {"type": "string", "required": True, "description": "SQL query to execute"},
                     "params": {"type": "array", "required": False, "description": "Query parameters"}
                 }
+            },
+            {
+                "name": "robinhood_call_tool",
+                "description": "Invoke a tool on the Robinhood trading MCP server (agent.robinhood.com/mcp/trading)",
+                "parameters": {
+                    "tool_name": {"type": "string", "required": True, "description": "Tool identifier, e.g. trading/getPortfolio"},
+                    "arguments": {"type": "object", "required": False, "description": "Tool arguments"}
+                }
             }
         ]
+        return base_tools
     
     def execute_tool(self, tool_name: str, **kwargs) -> Any:
         """
@@ -157,6 +193,8 @@ class MCPTools:
             return self.web_search(kwargs.get("query"), kwargs.get("num_results", 5))
         elif tool_name == "db_query":
             return self.db_query(kwargs.get("query"), kwargs.get("params"))
+        elif tool_name == "robinhood_call_tool":
+            return self.robinhood_call_tool(kwargs.get("tool_name"), kwargs.get("arguments"))
         else:
             raise ValueError(f"Unknown tool: {tool_name}")
 
